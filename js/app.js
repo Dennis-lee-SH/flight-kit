@@ -1,13 +1,17 @@
 import * as db from './db.js';
 import { Index } from './search.js';
 import { kindOf, extractPdf, extractText, extractHtml, pdfjsLib, PDF_OPTS } from './extract.js';
+import { classify, parseRules, loadRulesText, saveRulesText, DEFAULT_RULES, OTHER } from './classify.js';
 
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';
 
 const $ = (id) => document.getElementById(id);
 const index = new Index();
 let docs = new Map(); // id -> doc
 let lastTerms = [];
+let rulesText = loadRulesText();
+let rules = parseRules(rulesText);
+let activeCat = null; // null = 전체
 
 // ---------- small helpers ----------
 function el(tag, props = {}, ...children) {
@@ -66,6 +70,7 @@ window.addEventListener('offline', refreshNet);
 async function loadAll() {
   const list = await db.getDocs();
   docs = new Map(list.map((d) => [d.id, d]));
+  await applyRules();
   index.clear();
   const pages = await db.getAllPages();
   for (const p of pages) index.add(p.docId, p.page, p.text);
@@ -75,7 +80,44 @@ async function loadAll() {
     : '아직 불러온 자료가 없어요. 자료 탭에서 파일을 불러오세요.';
 }
 
+// Category order: rule order, then any hand-picked ones, then 기타.
+function categories() {
+  const out = [];
+  for (const r of rules) if (!out.includes(r.category)) out.push(r.category);
+  for (const d of docs.values()) if (d.category && !out.includes(d.category) && d.category !== OTHER) out.push(d.category);
+  out.push(OTHER);
+  return out;
+}
+
+// Re-sort every document that was not sorted by hand. Saves only changes.
+async function applyRules() {
+  for (const d of docs.values()) {
+    if (d.catManual) continue;
+    const cat = classify(d.path || d.name, rules);
+    if (d.category !== cat) {
+      d.category = cat;
+      await db.putDoc(d);
+    }
+  }
+}
+
+function renderChips() {
+  const box = $('cat-filter');
+  box.replaceChildren();
+  if (!docs.size) return;
+  const counts = new Map();
+  for (const d of docs.values()) counts.set(d.category || OTHER, (counts.get(d.category || OTHER) || 0) + 1);
+  if (activeCat && !counts.has(activeCat)) activeCat = null;
+  const chip = (label, cat) => el('button', {
+    class: activeCat === cat ? 'on' : '', text: label,
+    onclick: () => { activeCat = cat; renderChips(); if ($('q').value.trim()) runSearch($('q').value); },
+  });
+  box.append(chip(`전체 ${docs.size}`, null));
+  for (const c of categories()) if (counts.has(c)) box.append(chip(`${c} ${counts.get(c)}`, c));
+}
+
 function renderDocs() {
+  renderChips();
   const ul = $('doc-list');
   ul.replaceChildren();
   const list = [...docs.values()].sort((a, b) => a.name.localeCompare(b.name, 'ko'));
@@ -83,26 +125,51 @@ function renderDocs() {
     ul.append(el('li', {}, el('span', { class: 'muted', text: '불러온 자료가 없어요.' })));
     return;
   }
-  for (const d of list) {
-    const meta = `${d.type.toUpperCase()} · ${d.pageCount || 0}쪽 · ${fmtBytes(d.size)} · ${fmtDate(d.addedAt)}`;
-    const main = el('div', { class: 'd-main', onclick: () => openViewer(d.id, 1) },
-      el('div', { class: 'd-name', text: d.name }),
-      el('div', { class: 'd-meta', text: meta }),
-      d.status === 'error' ? el('div', { class: 'd-err', text: `글자를 읽지 못했어요: ${d.error || '미확인'}` }) : null,
-    );
-    const del = el('button', {
-      class: 'btn danger', text: '삭제',
-      onclick: async () => {
-        if (!confirm(`'${d.name}'을(를) 이 기기에서 지울까요?`)) return;
-        await db.deleteDoc(d.id);
-        index.removeDoc(d.id);
-        docs.delete(d.id);
-        renderDocs();
-        toast('지웠어요.');
-      },
-    });
-    ul.append(el('li', {}, main, del));
+  const cats = categories();
+  const groups = new Map(cats.map((c) => [c, []]));
+  for (const d of list) (groups.get(d.category) || groups.get(OTHER)).push(d);
+  for (const [cat, items] of groups) {
+    if (!items.length) continue;
+    ul.append(el('li', { class: 'cat-head-row' }, el('div', { class: 'cat-head', text: `${cat} (${items.length})` })));
+    for (const d of items) ul.append(docRow(d, cats));
   }
+}
+
+function docRow(d, cats) {
+  const meta = `${d.type.toUpperCase()} · ${d.pageCount || 0}쪽 · ${fmtBytes(d.size)} · ${fmtDate(d.addedAt)}`;
+  const main = el('div', { class: 'd-main', onclick: () => openViewer(d.id, 1) },
+    el('div', { class: 'd-name', text: d.name }),
+    d.path && d.path !== d.name ? el('div', { class: 'd-path', text: d.path }) : null,
+    el('div', { class: 'd-meta', text: meta }),
+    d.status === 'error' ? el('div', { class: 'd-err', text: `글자를 읽지 못했어요: ${d.error || '미확인'}` }) : null,
+  );
+  const del = el('button', {
+    class: 'btn danger', text: '삭제',
+    onclick: async () => {
+      if (!confirm(`'${d.name}'을(를) 이 기기에서 지울까요?`)) return;
+      await db.deleteDoc(d.id);
+      index.removeDoc(d.id);
+      docs.delete(d.id);
+      renderDocs();
+      toast('지웠어요.');
+    },
+  });
+  const sel = el('select', { 'aria-label': '분류 바꾸기' });
+  for (const c of cats) sel.append(el('option', { value: c, text: c }));
+  sel.append(el('option', { value: '__auto', text: '자동으로 되돌리기' }));
+  sel.value = d.category || OTHER;
+  sel.addEventListener('change', async () => {
+    if (sel.value === '__auto') {
+      d.catManual = false;
+      d.category = classify(d.path || d.name, rules);
+    } else {
+      d.catManual = true;
+      d.category = sel.value;
+    }
+    await db.putDoc(d);
+    renderDocs();
+  });
+  return el('li', {}, main, el('div', { class: 'd-side' }, sel, del));
 }
 
 async function importFiles(fileList) {
@@ -115,14 +182,15 @@ async function importFiles(fileList) {
   const bar = $('import-bar');
   const txt = $('import-text');
   prog.classList.remove('hidden');
-  let added = 0; let skipped = 0; let failed = 0;
+  let added = 0; let skipped = 0; let failed = 0; let unsupported = 0;
   for (let fi = 0; fi < files.length; fi++) {
     const f = files[fi];
     const kind = kindOf(f);
     const label = `${fi + 1}/${files.length} ${f.name}`;
     txt.textContent = label;
     bar.style.width = `${(fi / files.length) * 100}%`;
-    if (!kind) { skipped++; continue; }
+    if (f.name.startsWith('.')) continue; // hidden system files (.DS_Store 등)
+    if (!kind) { unsupported++; continue; }
     const dup = [...docs.values()].find((d) => d.name === f.name && d.size === f.size);
     if (dup) { skipped++; continue; }
     const id = (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -130,6 +198,8 @@ async function importFiles(fileList) {
       id, name: f.name, path: f.webkitRelativePath || f.name, type: kind,
       size: f.size, addedAt: Date.now(), pageCount: 0, status: 'ok',
     };
+    doc.category = classify(doc.path, rules);
+    doc.catManual = false;
     let pages = [];
     try {
       if (kind === 'pdf') {
@@ -168,7 +238,8 @@ async function importFiles(fileList) {
   renderDocs();
   $('search-info').textContent = `자료 ${docs.size}개, ${index.size}쪽에서 검색해요.`;
   const parts = [`${added}개 불러왔어요`];
-  if (skipped) parts.push(`${skipped}개는 이미 있거나 지원하지 않는 형식이라 건너뛰었어요`);
+  if (skipped) parts.push(`${skipped}개는 이미 있어서 건너뛰었어요`);
+  if (unsupported) parts.push(`${unsupported}개는 지원하지 않는 형식이라 건너뛰었어요`);
   if (failed) parts.push(`${failed}개는 글자를 읽지 못했어요`);
   toast(parts.join(', ') + '.');
 }
@@ -177,6 +248,11 @@ $('file-input').addEventListener('change', async (e) => {
   await importFiles(e.target.files);
   e.target.value = '';
 });
+$('folder-input').addEventListener('change', async (e) => {
+  await importFiles(e.target.files);
+  e.target.value = '';
+});
+if (!('webkitdirectory' in document.createElement('input'))) $('folder-label').classList.add('hidden');
 
 // ---------- search ----------
 $('search-form').addEventListener('submit', (e) => {
@@ -191,7 +267,8 @@ function runSearch(q) {
   const query = q.trim();
   if (!query) { $('search-info').textContent = ''; return; }
   const t0 = performance.now();
-  const { results, total } = index.search(query);
+  const keep = activeCat ? (id) => (docs.get(id)?.category || OTHER) === activeCat : null;
+  const { results, total } = index.search(query, 200, keep);
   lastTerms = query.normalize('NFC').toLowerCase().split(/\s+/).filter(Boolean);
   const ms = Math.round(performance.now() - t0);
   $('search-info').textContent = total
@@ -204,7 +281,7 @@ function runSearch(q) {
     for (const part of r.snippet) snip.append(part.hit ? el('mark', { text: part.text }) : document.createTextNode(part.text));
     ol.append(el('li', { onclick: () => openViewer(r.docId, r.page) },
       el('div', { class: 'r-head' },
-        el('span', { class: 'r-doc', text: d.name }),
+        el('span', { class: 'r-doc' }, d.name, el('span', { class: 'r-cat', text: d.category || OTHER })),
         el('span', { class: 'r-page', text: `${r.page}쪽` })),
       snip));
   }
@@ -289,6 +366,19 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- settings ----------
+$('rules').value = rulesText;
+$('btn-rules-save').addEventListener('click', async () => {
+  const text = $('rules').value;
+  const parsed = parseRules(text);
+  if (!parsed.length) { toast('규칙을 하나도 읽지 못했어요. "분류: 단어, 단어" 형식인지 봐 주세요.'); return; }
+  rulesText = text; rules = parsed;
+  saveRulesText(text);
+  await applyRules();
+  renderDocs();
+  toast(`규칙 ${parsed.length}줄로 다시 분류했어요.`);
+});
+$('btn-rules-reset').addEventListener('click', () => { $('rules').value = DEFAULT_RULES; toast('기본 규칙을 넣었어요. 저장을 눌러야 적용돼요.'); });
+
 async function refreshStorage() {
   const dl = $('storage-info');
   dl.replaceChildren();

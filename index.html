@@ -27,6 +27,7 @@
         <input id="q" type="search" placeholder="검색어 (여러 단어는 모두 포함)" enterkeyhint="search">
         <button type="submit">검색</button>
       </form>
+      <div id="cat-filter" class="chips"></div>
       <p id="search-info" class="muted"></p>
       <ol id="results" class="results"></ol>
     </section>
@@ -38,8 +39,12 @@
           파일 불러오기
           <input id="file-input" type="file" multiple accept="application/pdf,.pdf,.txt,.md,.text,.htm,.html" hidden>
         </label>
+        <label class="btn primary" id="folder-label">
+          폴더 불러오기
+          <input id="folder-input" type="file" multiple webkitdirectory directory hidden>
+        </label>
       </div>
-      <p class="muted">PDF, 텍스트, HTML 파일을 불러올 수 있어요. 불러온 파일은 이 기기 안에만 저장되고, 어디로도 보내지지 않아요.</p>
+      <p class="muted">PDF, 텍스트, HTML 파일을 불러올 수 있어요. 폴더를 고르면 안에 있는 파일을 모두 불러오고, 다른 형식은 건너뛰어요. 불러온 파일은 이 기기 안에만 저장되고, 어디로도 보내지지 않아요. 분류는 폴더와 파일 이름으로만 해요.</p>
       <div id="import-progress" class="progress hidden">
         <div class="bar"><div id="import-bar"></div></div>
         <p id="import-text" class="muted"></p>
@@ -55,6 +60,13 @@
 
     <!-- 설정 -->
     <section id="tab-settings" class="tab">
+      <h2>분류 규칙</h2>
+      <p class="muted">한 줄에 "분류: 단어, 단어" 식으로 적어요. 위에 있는 줄이 먼저 적용돼요. 영어·숫자 단어는 폴더나 파일 이름의 한 단어와 똑같아야 하고, 한글 단어는 이름 어디에 있어도 돼요. 아무 줄에도 안 맞으면 "기타"예요. 직접 바꾼 자료의 분류는 그대로 둬요.</p>
+      <textarea id="rules" class="rules" rows="7" spellcheck="false"></textarea>
+      <div class="row">
+        <button id="btn-rules-save" class="btn primary">저장하고 다시 분류</button>
+        <button id="btn-rules-reset" class="btn">기본 규칙으로</button>
+      </div>
       <h2>저장 공간</h2>
       <dl id="storage-info" class="kv"></dl>
       <div class="row">

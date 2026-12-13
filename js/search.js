@@ -30,13 +30,15 @@ export class Index {
   get size() { return this.pages.length; }
 
   // returns [{ docId, page, score, snippet: [{ text, hit }] }]
-  search(query, limit = 200) {
+  // keep(docId) -> false drops that document's pages from the results.
+  search(query, limit = 200, keep = null) {
     const terms = norm(query).split(' ').filter(Boolean);
     if (!terms.length) return { results: [], total: 0 };
     const sterms = terms.map(squash);
     const results = [];
     let total = 0;
     for (const p of this.pages) {
+      if (keep && !keep(p.docId)) continue;
       let score = 0;
       let ok = true;
       for (let i = 0; i < terms.length; i++) {
