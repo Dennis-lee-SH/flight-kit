@@ -132,3 +132,10 @@ mark { background: var(--mark); color: inherit; padding: 0 1px; }
 .rules { width: 100%; font: 14px/1.5 ui-monospace, Menlo, monospace; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
 .doc-list li.cat-head-row { background: none; border: 0; padding: 0; margin: 0; }
 .d-side { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+.text-in { flex: 1 1 220px; min-width: 0; font-size: 16px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+.mac-box { border: 1px solid var(--line); border-radius: 10px; padding: 4px 12px 8px; margin: 12px 0; background: var(--panel); }
+.mac-box h2 { margin: 8px 0 4px; font-size: 16px; }
+.mac-cats { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.mac-cats label { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.mac-cats input { width: 20px; height: 20px; }
+.viewer-body img { max-width: 100%; display: block; margin: 0 auto 12px; }

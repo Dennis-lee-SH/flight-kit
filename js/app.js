@@ -2,8 +2,9 @@ import * as db from './db.js';
 import { Index } from './search.js';
 import { kindOf, extractPdf, extractText, extractHtml, pdfjsLib, PDF_OPTS } from './extract.js';
 import { classify, parseRules, loadRulesText, saveRulesText, DEFAULT_RULES, OTHER } from './classify.js';
+import * as mac from './macmini.js';
 
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 
 const $ = (id) => document.getElementById(id);
 const index = new Index();
@@ -90,10 +91,15 @@ function categories() {
 }
 
 // Re-sort every document that was not sorted by hand. Saves only changes.
+// Files from the Mac mini keep the Mac mini's folder as their category.
+function autoCategory(d) {
+  return d.source === 'mac' && d.macCategory ? d.macCategory : classify(d.path || d.name, rules);
+}
+
 async function applyRules() {
   for (const d of docs.values()) {
     if (d.catManual) continue;
-    const cat = classify(d.path || d.name, rules);
+    const cat = autoCategory(d);
     if (d.category !== cat) {
       d.category = cat;
       await db.putDoc(d);
@@ -136,7 +142,7 @@ function renderDocs() {
 }
 
 function docRow(d, cats) {
-  const meta = `${d.type.toUpperCase()} · ${d.pageCount || 0}쪽 · ${fmtBytes(d.size)} · ${fmtDate(d.addedAt)}`;
+  const meta = `${d.source === 'mac' ? '맥미니 · ' : ''}${d.type.toUpperCase()} · ${d.pageCount || 0}쪽 · ${fmtBytes(d.size)} · ${fmtDate(d.addedAt)}`;
   const main = el('div', { class: 'd-main', onclick: () => openViewer(d.id, 1) },
     el('div', { class: 'd-name', text: d.name }),
     d.path && d.path !== d.name ? el('div', { class: 'd-path', text: d.path }) : null,
@@ -161,7 +167,7 @@ function docRow(d, cats) {
   sel.addEventListener('change', async () => {
     if (sel.value === '__auto') {
       d.catManual = false;
-      d.category = classify(d.path || d.name, rules);
+      d.category = autoCategory(d);
     } else {
       d.catManual = true;
       d.category = sel.value;
@@ -254,6 +260,158 @@ $('folder-input').addEventListener('change', async (e) => {
 });
 if (!('webkitdirectory' in document.createElement('input'))) $('folder-label').classList.add('hidden');
 
+// ---------- Mac mini (받기) ----------
+let macManifest = null;
+let macBusy = false;
+
+function renderMac() {
+  const base = mac.loadBase();
+  $('mac-base').value = base;
+  $('mac-off').classList.toggle('hidden', !!base);
+  $('mac-on').classList.toggle('hidden', !base);
+  const last = mac.loadLast();
+  const cats = mac.loadCats();
+  $('mac-last').textContent = (last ? `마지막으로 받은 때: ${fmtDate(last)}` : '아직 받은 적이 없어요.')
+    + (cats.length ? ` · 고른 분류: ${cats.join(', ')}` : '');
+  $('btn-mac-sync').disabled = macBusy || !cats.length;
+  $('btn-mac-list').disabled = macBusy;
+  const box = $('mac-cats');
+  box.replaceChildren();
+  if (!macManifest) return;
+  const stats = mac.categoryStats(macManifest);
+  if (!stats.size) { box.append(el('p', { class: 'muted', text: '맥미니에 받을 수 있는 자료가 없어요.' })); return; }
+  const chosen = new Set(cats);
+  for (const [c, st] of [...stats].sort((a, b) => a[0].localeCompare(b[0], 'ko'))) {
+    const cb = el('input', { type: 'checkbox' });
+    cb.checked = chosen.has(c);
+    cb.addEventListener('change', () => {
+      const now = new Set(mac.loadCats());
+      if (cb.checked) now.add(c); else now.delete(c);
+      mac.saveCats([...now]);
+      renderMac();
+    });
+    box.append(el('label', {}, cb, el('span', { text: `${c} · ${st.count}개 · ${fmtBytes(st.bytes)}` })));
+  }
+}
+
+$('btn-mac-save').addEventListener('click', () => {
+  const raw = $('mac-base').value;
+  const base = mac.normalizeBase(raw);
+  if (raw.trim() && !base) { toast('주소를 읽지 못했어요. https로 시작하는 맥미니 주소를 넣어 주세요.'); return; }
+  if (base !== mac.loadBase()) macManifest = null;
+  mac.saveBase(base);
+  renderMac();
+  toast(base ? '맥미니 주소를 저장했어요.' : '맥미니 주소를 지웠어요.');
+});
+
+$('btn-mac-list').addEventListener('click', async () => {
+  if (macBusy) return;
+  macBusy = true; renderMac();
+  try {
+    macManifest = await mac.fetchManifest(mac.loadBase());
+  } catch (e) {
+    toast((e && e.message) || String(e));
+  } finally {
+    macBusy = false; renderMac();
+  }
+});
+
+// Turn the received text into pages; fall back to reading the file here when the Mac mini has none yet.
+async function macPages(d, blob) {
+  let pages = await mac.fetchText(mac.loadBase(), d.path);
+  if (pages.length) return pages;
+  if (d.kind === 'pdf') return extractPdf(blob);
+  if (d.kind === 'html') return extractHtml(blob);
+  if (d.kind === 'text') return extractText(blob);
+  return [];
+}
+
+async function macSync() {
+  const base = mac.loadBase();
+  const cats = mac.loadCats();
+  if (!base || !cats.length || macBusy) return;
+  macBusy = true; renderMac();
+  const prog = $('import-progress');
+  const bar = $('import-bar');
+  const txt = $('import-text');
+  prog.classList.remove('hidden');
+  txt.textContent = '맥미니에서 목록을 받는 중…';
+  bar.style.width = '0%';
+  let added = 0; let updated = 0; let removed = 0; let failed = 0; let stopped = null;
+  try {
+    if (navigator.storage && navigator.storage.persist) { try { await navigator.storage.persist(); } catch (_) { /* ignore */ } }
+    macManifest = await mac.fetchManifest(base);
+    const plan = mac.planSync(macManifest, [...docs.values()], cats);
+    if (plan.remove.length && confirm(`맥미니에서 없어진 자료 ${plan.remove.length}개를 이 기기에서도 지울까요?\n(맥미니 원본과는 상관없어요.)`)) {
+      for (const d of plan.remove) {
+        await db.deleteDoc(d.id); index.removeDoc(d.id); docs.delete(d.id); removed++;
+      }
+    }
+    const jobs = [...plan.add.map((d) => ({ remote: d, local: null })), ...plan.update];
+    for (let i = 0; i < jobs.length; i++) {
+      const { remote: d, local: old } = jobs[i];
+      txt.textContent = `${i + 1}/${jobs.length} ${d.name}`;
+      bar.style.width = `${(i / jobs.length) * 100}%`;
+      let blob; let pages = []; let status = 'ok'; let error;
+      try {
+        blob = await mac.fetchFile(base, d.path);
+      } catch (e) {
+        if (e && e.kind === 'missing') { failed++; continue; }
+        stopped = (e && e.message) || String(e);
+        break;
+      }
+      try {
+        pages = await macPages(d, blob);
+      } catch (e) {
+        if (e instanceof mac.MacError && e.kind !== 'missing') { stopped = e.message; break; }
+        status = 'error'; error = (e && e.message) || String(e); failed++;
+      }
+      const id = old ? old.id : ((crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random().toString(16).slice(2)}`);
+      const doc = {
+        id, name: d.name || d.path.split('/').pop(), path: d.path, type: d.kind,
+        size: blob.size, addedAt: Date.now(), pageCount: pages.length, status,
+        source: 'mac', macPath: d.path, macRev: mac.rev(d), macCategory: d.category,
+        category: old && old.catManual ? old.category : d.category,
+        catManual: !!(old && old.catManual),
+      };
+      if (error) doc.error = error;
+      try {
+        if (old) { await db.deleteDoc(old.id); index.removeDoc(old.id); docs.delete(old.id); }
+        await db.putFile(id, blob);
+        await db.putPages(pages.map((p) => ({ docId: id, page: p.page, text: p.text })));
+        await db.putDoc(doc);
+      } catch (e) {
+        await db.deleteDoc(id).catch(() => {});
+        stopped = `저장하지 못했어요. 저장 공간이 부족할 수 있어요. (${(e && e.message) || e})`;
+        break;
+      }
+      docs.set(id, doc);
+      for (const p of pages) index.add(id, p.page, p.text);
+      if (old) updated++; else added++;
+    }
+    if (!stopped) mac.saveLast(Date.now());
+    const parts = [];
+    if (added) parts.push(`새로 ${added}개`);
+    if (updated) parts.push(`바뀐 ${updated}개`);
+    if (removed) parts.push(`지운 ${removed}개`);
+    let msg = parts.length ? `맥미니에서 받았어요: ${parts.join(', ')}.` : '새로 받을 자료가 없어요.';
+    if (failed) msg += ` ${failed}개는 받지 못했거나 글자를 읽지 못했어요.`;
+    if (stopped) msg = `${parts.length ? msg + ' ' : ''}중간에 멈췄어요: ${stopped}`;
+    toast(msg);
+  } catch (e) {
+    toast((e && e.message) || String(e));
+  } finally {
+    bar.style.width = '100%';
+    prog.classList.add('hidden');
+    macBusy = false;
+    renderDocs();
+    renderMac();
+    $('search-info').textContent = `자료 ${docs.size}개, ${index.size}쪽에서 검색해요.`;
+  }
+}
+$('btn-mac-sync').addEventListener('click', macSync);
+renderMac();
+
 // ---------- search ----------
 $('search-form').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -329,6 +487,14 @@ async function showPage(n) {
   } else {
     hint.classList.add('hidden');
   }
+  if (!viewer.pdf && docs.get(viewer.docId)?.type === 'image' && viewer.page === 1) {
+    try {
+      const blob = await db.getFile(viewer.docId);
+      if (viewer.url) URL.revokeObjectURL(viewer.url);
+      viewer.url = URL.createObjectURL(blob);
+      body.append(el('img', { src: viewer.url, alt: docs.get(viewer.docId).name }));
+    } catch (_) { /* show text only */ }
+  }
   if (viewer.pdf) {
     const page = await viewer.pdf.getPage(viewer.page);
     const base = page.getViewport({ scale: 1 });
@@ -351,6 +517,7 @@ async function closeViewer(hide = true) {
   if (viewer.pdf) { try { await viewer.pdf.destroy(); } catch (_) { /* ignore */ } }
   viewer.pdf = null;
   viewer.docId = null;
+  if (viewer.url) { URL.revokeObjectURL(viewer.url); viewer.url = null; }
   $('v-body').replaceChildren();
   if (hide) $('viewer').classList.add('hidden');
 }
