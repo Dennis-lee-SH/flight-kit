@@ -4,7 +4,7 @@ import { kindOf, extractPdf, extractText, extractHtml, pdfjsLib, PDF_OPTS } from
 import { classify, parseRules, loadRulesText, saveRulesText, DEFAULT_RULES, OTHER } from './classify.js';
 import * as mac from './macmini.js';
 
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.3.1';
 
 const $ = (id) => document.getElementById(id);
 const index = new Index();
@@ -63,6 +63,7 @@ function refreshNet() {
   const on = navigator.onLine;
   $('net').textContent = on ? '온라인' : '오프라인';
   $('net').classList.toggle('offline', !on);
+  $('dash-link').classList.toggle('offline', !on);
 }
 window.addEventListener('online', refreshNet);
 window.addEventListener('offline', refreshNet);

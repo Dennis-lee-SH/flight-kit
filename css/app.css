@@ -139,3 +139,5 @@ mark { background: var(--mark); color: inherit; padding: 0 1px; }
 .mac-cats label { display: flex; align-items: center; gap: 8px; font-size: 15px; }
 .mac-cats input { width: 20px; height: 20px; }
 .viewer-body img { max-width: 100%; display: block; margin: 0 auto 12px; }
+.top-link { margin-left: auto; margin-right: 8px; font-size: 13px; color: #cfe0f2; text-decoration: none; padding: 3px 8px; border: 1px solid #2a3f57; border-radius: 10px; }
+.top-link.offline { opacity: 0.5; }

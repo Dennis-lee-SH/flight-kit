@@ -1,6 +1,6 @@
 // Service worker: keeps the app working with no internet.
 // Generated from sw.template.js by tools/make-sw.mjs. Do not edit sw.js by hand.
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const CACHE = `flightkit-${VERSION}`;
 const PRECACHE = [
   "./",
